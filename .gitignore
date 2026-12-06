@@ -13,3 +13,6 @@ dist/
 # HPC installer environments and logs (scripts/hpc)
 GrainGNN-Installation-*/
 *-install.log
+# ExaCA build and install (exaca/build-vista.sh)
+external/ExaCA-build/
+external/ExaCA-install/
