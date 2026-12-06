@@ -173,11 +173,12 @@ def grain_joint_edges(P, k):
     return np.vstack([g_rows, j_rows]).astype(np.int64), w[:, None]
 
 
-def build_samples(traj, G, R, span=None, stride=None, seed=0, z_range_um=Z_RANGE_UM, use_smooth=True):
+def build_samples(traj, G, R, span=None, stride=None, seed=0, z_range_um=Z_RANGE_UM, use_smooth=True, params=None):
     """Samples of every snapshot k = 0, stride, 2 stride, ... with k + span inside the stack (see module docstring).
 
     span      layers (default: calibrate_span);  stride   layers between snapshots (default span // 2)
     A snapshot is skipped when layer k, k + span or the history layer k - span is not valid.
+    params    all parameters of the run (exaca_reader.exaca_run), kept as physical_params['run']
     """
     K = traj.n_layers
     span = int(span) if span else calibrate_span(traj, span_choices(traj.dz, K))
@@ -203,7 +204,7 @@ def build_samples(traj, G, R, span=None, stride=None, seed=0, z_range_um=Z_RANGE
         s.vertex2joint = {int(j): tuple(P.row_of[int(g)] + 1 for g in traj.triple[k, j]) for j in np.flatnonzero(P.occupied[k])}
         s.edges = connect.T.tolist()
         s.gids = traj.gids.copy()
-        s.physical_params = {'G': float(G), 'R': float(R), 'seed': int(seed), 'height': int(k)}
+        s.physical_params = {'G': float(G), 'R': float(R), 'seed': int(seed), 'height': int(k), 'run': dict(params or {})}
         samples.append(s)
     return samples
 

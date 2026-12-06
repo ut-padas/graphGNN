@@ -3,13 +3,14 @@
     traj<S>.pkl                     graph_trajectory holding the ExaCA truth (areas, eliminations, cross-sections)
 The stack is tracked with extract (layers 1-3 view), then resampled onto the legacy frame of reference: 0.08 um / 501 px
 images (nearest neighbour) and 0.4 um frames from z = 2 um, so test.py, GNN_update and the QoIs run unchanged.
-usage: python exaca_rollout_data.py test.vtk --orientations csv --G 1.9 --R 0.558 --seed 28 --save_dir graphs/exaca/
+usage: python exaca_rollout_data.py <run dir | input json> --orientations csv --save_dir graphs/exaca/
+       python exaca_rollout_data.py Data1.vtk --directory table --orientations csv --save_dir graphs/exaca/
 """
 import argparse, os, re
 from collections import defaultdict
 import numpy as np, dill
 from scipy.interpolate import griddata
-from extract.exaca_reader import read_vtk, exaca_theta
+from extract.exaca_reader import read_vtk, exaca_theta, exaca_run
 from extract.stack_tracking import track_stack
 from extract.graingnn_view import track_view
 from graph_trajectory import graph_trajectory
@@ -86,15 +87,24 @@ def build(vtk, orientations, G, R, seed, theta_x='tilted', verbose=False):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    p.add_argument('vtk'); p.add_argument('--orientations', required=True)
-    p.add_argument('--G', type=float, required=True); p.add_argument('--R', type=float, required=True)
-    p.add_argument('--seed', type=int, required=True); p.add_argument('--save_dir', default='./graphs/exaca/')
+    p.add_argument('source', help='ExaCA run directory or input json; or a VTK file with --directory')
+    p.add_argument('--directory', help='table of run parameters, one row per VTK file name')
+    p.add_argument('--orientations', required=True)
+    p.add_argument('--save_dir', default='./graphs/exaca/')
     p.add_argument('--theta-x', choices=('tilted', 'lateral'), default='tilted')
     p.add_argument('--span', type=int, help='frames per step (default: the training grid value at G, R)')
     p.add_argument('-v', '--verbose', action='store_true')
     a = p.parse_args()
+    try:
+        run = exaca_run(a.source, directory=a.directory)
+    except (ValueError, KeyError) as e:
+        p.error(str(e).strip("'\""))
+    missing = [k for k in ('G', 'V', 'seed') if k not in run['params']]
+    if missing:
+        p.error(f'{a.source}: {", ".join(missing)} not in the input json or the directory table')
+    a.G, a.R, a.seed = float(run['params']['G']), float(run['params']['V']), int(run['params']['seed'])
     os.makedirs(a.save_dir, exist_ok=True)
-    traj, hg0, info = build(a.vtk, a.orientations, a.G, a.R, a.seed, a.theta_x, a.verbose)
+    traj, hg0, info = build(run['vtk'], a.orientations, a.G, a.R, a.seed, a.theta_x, a.verbose)
     if a.span:
         hg0.span = a.span
     else:
