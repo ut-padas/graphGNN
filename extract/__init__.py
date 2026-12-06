@@ -2,7 +2,7 @@
 
 grain_field        Field: the grain-id stack ids[k, y, x] with cell size, layer spacing, periodicity, orientations
 exaca_reader       read_vtk (ExaCA GrainID VTK file), exaca_theta (orientation table -> theta_x, theta_z per grain),
-                   read_run (an ExaCA run directory: G, R, seed, files)
+                   exaca_run (VTK file and parameters of a run, from a directory table or its input json), read_directory
 cupf_reader        read_cupf: cuPF 3D field or cross-section file, used to validate against the legacy extractor
 periodic_grid      roll / wrap helpers and single-pass connected components on a grid periodic in x, y, both or neither
 slice_cleanup      remove_islands, split_bad_corners: the minimal pixel edits made before extraction
@@ -18,7 +18,7 @@ dataset            save_samples, load_samples, combine_samples: sample pickles a
 __main__           python -m extract <source> [<source> ...] <out.pkl>: sources to one training dataset
 """
 from .grain_field import Field
-from .exaca_reader import read_vtk, exaca_theta, read_run
+from .exaca_reader import read_vtk, exaca_theta, exaca_run, read_directory
 from .network_types import Junction, Edge, Grain, SliceGraph
 from .slice_graph import build_slice_graph
 from .junction_matching import match_junctions, Matching

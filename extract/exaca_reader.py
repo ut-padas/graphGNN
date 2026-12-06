@@ -1,8 +1,23 @@
-"""Readers for ExaCA output: the GrainID field (legacy VTK) and the orientation table."""
+"""Readers for ExaCA output: the GrainID field (legacy VTK), the orientation table, and the parameters of a run.
+
+exaca_run gives the VTK file and the parameters of one run, in one of two ways:
+  table   a VTK file and a directory table; the parameters are the row named like the VTK file (without .vtk)
+  json    a run directory or its input json; the parameters are those of the json, the VTK file is Printing's
+The orientation table is always given by the caller.
+
+Parameters (directory columns not listed keep their name):
+  name                  unit          input json                               directory column
+  G                     K/um          TemperatureData.G / 1e6                  G / 1e6 (the table is in K/m)
+  V                     m/s           TemperatureData.R / TemperatureData.G    V
+  epsilon               cells/degree  Substrate.Epsilon                        epsilon
+  seed                                RandomSeed                               random_seed
+  material              file name     MaterialFileName                         material
+  surface_site_frac     per cell      Substrate.SurfaceSiteFraction            surface_site_frac
+  surface_site_density  per um^2      Substrate.SurfaceSiteDensity             surface_site_density
+"""
 import json, os
 import numpy as np
 from .grain_field import Field
-
 
 def read_vtk(path, array='GrainID'):
     """Legacy VTK STRUCTURED_POINTS written by ExaCA (ASCII or BINARY). Returns a Field with ids[z, y, x] in cells
@@ -48,20 +63,83 @@ def exaca_theta(ids, orientation_csv, n_orient=None, theta_x='tilted'):
     return theta
 
 
+def _number(text):
+    for kind in (int, float):
+        try:
+            return kind(text)
+        except ValueError:
+            pass
+    return text
 
-def read_run(path):
-    """An ExaCA run directory (or its input json) -> dict(vtk, G, R, seed, orientations, name).
-    G in K/um and R = V in m/s as in the paper: ExaCA stores G in K/m and the cooling rate G*V in K/s. seed is
-    RandomSeed. orientations is the GrainOrientationFile when it is an absolute path or lies in the run directory,
-    else None (give --orientations). The VTK file is Printing.PathToOutput/OutputFile.vtk."""
-    cfg_path = path if path.endswith('.json') else os.path.join(path, 'input.json')
-    run_dir = os.path.dirname(os.path.abspath(cfg_path))
+
+def read_directory(path):
+    """Directory table -> {run name: {column: value}}. Comma, tab or space separated; header in the first line; the
+    first column names the run (the VTK file name without .vtk); values are numbers where they parse."""
+    with open(path) as f:
+        lines = [(n, line.strip()) for n, line in enumerate(f, 1) if line.strip() and not line.lstrip().startswith('#')]
+    if not lines:
+        raise ValueError(f'{path}: empty directory table')
+    sep = ',' if ',' in lines[0][1] else None
+    split = (lambda s: [c.strip() for c in s.split(',')]) if sep else str.split
+    header = split(lines[0][1])
+    rows = {}
+    for n, line in lines[1:]:
+        cells = split(line)
+        if len(cells) != len(header):
+            raise ValueError(f'{path}:{n}: {len(cells)} columns, the header has {len(header)}')
+        if cells[0] in rows:
+            raise ValueError(f'{path}:{n}: run {cells[0]!r} listed twice')
+        rows[cells[0]] = {h: _number(c) for h, c in zip(header[1:], cells[1:])}
+    return rows
+
+
+def directory_params(row):
+    """One directory row -> parameters: G from K/m to K/um, random_seed -> seed, other columns as given."""
+    p = {'seed' if col == 'random_seed' else col: v for col, v in row.items()}
+    if 'G' in p:
+        p['G'] = float(p['G']) / 1e6
+    if 'seed' in p:
+        p['seed'] = int(p['seed'])
+    return p
+
+
+def input_params(cfg):
+    """An ExaCA input json (dict) -> parameters in the units above, only those it sets."""
+    p, temp, sub = {}, cfg.get('TemperatureData', {}), cfg.get('Substrate', {})
+    if 'G' in temp:
+        p['G'] = float(temp['G']) / 1e6
+        if 'R' in temp:
+            p['V'] = float(temp['R']) / float(temp['G'])                 # ExaCA's R is the cooling rate G*V in K/s
+    if 'RandomSeed' in cfg:
+        p['seed'] = int(cfg['RandomSeed'])
+    for key, name in (('Epsilon', 'epsilon'), ('SurfaceSiteFraction', 'surface_site_frac'),
+                      ('SurfaceSiteDensity', 'surface_site_density')):
+        if key in sub:
+            p[name] = float(sub[key])
+    if 'MaterialFileName' in cfg:
+        p['material'] = os.path.basename(cfg['MaterialFileName'])
+    return p
+
+
+def exaca_run(source, directory=None):
+    """One ExaCA run -> dict(name, vtk, params), params in the units above.
+    table   source = the VTK file, directory = table path or read_directory result
+    json    source = a run directory (its input.json) or an input json, directory = None
+    """
+    if directory is not None:
+        if not source.endswith('.vtk'):
+            raise ValueError(f'{source}: with a directory table, give VTK files only (run directories and json in a separate call)')
+        rows = read_directory(directory) if isinstance(directory, str) else directory
+        name = os.path.splitext(os.path.basename(source))[0]
+        if name not in rows:
+            raise KeyError(f'{source}: no row {name!r} in the directory table')
+        return dict(name=name, vtk=os.path.abspath(source), params=directory_params(rows[name]))
+    cfg_path = os.path.join(source, 'input.json') if os.path.isdir(source) else source
+    if not cfg_path.endswith('.json'):
+        raise ValueError(f'{source}: give a run directory or its input json, or the VTK file with a directory table')
     with open(cfg_path) as f:
         cfg = json.load(f)
+    run_dir = os.path.dirname(os.path.abspath(cfg_path))
     printing = cfg.get('Printing', {})
-    vtk = os.path.join(run_dir, printing.get('PathToOutput', './'), printing.get('OutputFile', 'test') + '.vtk')
-    G_per_m, cooling = float(cfg['TemperatureData']['G']), float(cfg['TemperatureData']['R'])
-    ori = cfg.get('GrainOrientationFile')
-    found = next((c for c in ([ori, os.path.join(run_dir, ori)] if ori else []) if os.path.isfile(c)), None)
-    return dict(vtk=vtk, G=G_per_m / 1e6, R=cooling / G_per_m, seed=int(cfg.get('RandomSeed', 0)), orientations=found,
-                name=os.path.basename(run_dir))
+    vtk = os.path.normpath(os.path.join(run_dir, printing.get('PathToOutput', './'), printing.get('OutputFile', 'test') + '.vtk'))
+    return dict(name=os.path.basename(run_dir), vtk=vtk, params=input_params(cfg))
