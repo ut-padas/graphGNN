@@ -3,22 +3,21 @@
 exaca_run gives the VTK file and the parameters of one run, in one of two ways:
   table   a VTK file and a directory table; the parameters are the row named like the VTK file (without .vtk)
   json    a run directory or its input json; the parameters are those of the json, the VTK file is Printing's
-Names and units in PARAMS. The orientation table is always given by the caller.
+The orientation table is always given by the caller.
+
+Parameters (directory columns not listed keep their name):
+  name                  unit          input json                               directory column
+  G                     K/um          TemperatureData.G / 1e6                  G / 1e6 (the table is in K/m)
+  V                     m/s           TemperatureData.R / TemperatureData.G    V
+  epsilon               cells/degree  Substrate.Epsilon                        epsilon
+  seed                                RandomSeed                               random_seed
+  material              file name     MaterialFileName                         material
+  surface_site_frac     per cell      Substrate.SurfaceSiteFraction            surface_site_frac
+  surface_site_density  per um^2      Substrate.SurfaceSiteDensity             surface_site_density
 """
 import json, os
 import numpy as np
 from .grain_field import Field
-
-PARAMS = {                     # name: (unit, input json, directory column); other directory columns keep their name
-    'G': ('K/um', 'TemperatureData.G / 1e6', 'G / 1e6 (K/m)'),
-    'V': ('m/s', 'TemperatureData.R / TemperatureData.G', 'V'),
-    'epsilon': ('cells/degree', 'Substrate.Epsilon', 'epsilon'),
-    'seed': ('', 'RandomSeed', 'random_seed'),
-    'material': ('file name', 'MaterialFileName', 'material'),
-    'surface_site_frac': ('per cell', 'Substrate.SurfaceSiteFraction', 'surface_site_frac'),
-    'surface_site_density': ('per um^2', 'Substrate.SurfaceSiteDensity', 'surface_site_density'),
-}
-
 
 def read_vtk(path, array='GrainID'):
     """Legacy VTK STRUCTURED_POINTS written by ExaCA (ASCII or BINARY). Returns a Field with ids[z, y, x] in cells
@@ -95,20 +94,17 @@ def read_directory(path):
 
 
 def directory_params(row):
-    """One directory row -> parameters in PARAMS units: G from K/m to K/um, random_seed -> seed, other columns as given."""
-    p = {}
-    for col, v in row.items():
-        if col == 'G':
-            p['G'] = float(v) / 1e6
-        elif col == 'random_seed':
-            p['seed'] = int(v)
-        else:
-            p[col] = v
+    """One directory row -> parameters: G from K/m to K/um, random_seed -> seed, other columns as given."""
+    p = {'seed' if col == 'random_seed' else col: v for col, v in row.items()}
+    if 'G' in p:
+        p['G'] = float(p['G']) / 1e6
+    if 'seed' in p:
+        p['seed'] = int(p['seed'])
     return p
 
 
 def input_params(cfg):
-    """An ExaCA input json (dict) -> parameters in PARAMS units, only those it sets."""
+    """An ExaCA input json (dict) -> parameters in the units above, only those it sets."""
     p, temp, sub = {}, cfg.get('TemperatureData', {}), cfg.get('Substrate', {})
     if 'G' in temp:
         p['G'] = float(temp['G']) / 1e6
@@ -126,13 +122,13 @@ def input_params(cfg):
 
 
 def exaca_run(source, directory=None):
-    """One ExaCA run -> dict(name, vtk, params), params in PARAMS units.
+    """One ExaCA run -> dict(name, vtk, params), params in the units above.
     table   source = the VTK file, directory = table path or read_directory result
     json    source = a run directory (its input.json) or an input json, directory = None
     """
     if directory is not None:
         if not source.endswith('.vtk'):
-            raise ValueError(f'{source}: with a directory table, give the VTK file')
+            raise ValueError(f'{source}: with a directory table, give VTK files only (run directories and json in a separate call)')
         rows = read_directory(directory) if isinstance(directory, str) else directory
         name = os.path.splitext(os.path.basename(source))[0]
         if name not in rows:

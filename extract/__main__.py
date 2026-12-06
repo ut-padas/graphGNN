@@ -31,17 +31,19 @@ def load_source(src, a):
         G, R, seed = (v if v is not None else d for v, d in zip(cupf_params(src), (a.G, a.R, a.seed)))
         if G is None or R is None:
             sys.exit(f'{src}: --G and --R are required')
+        if set(a.features) - {'G', 'V'}:
+            sys.exit(f'{src}: a cuPF file has only G and V (--features)')
         return field, float(G), float(R), int(seed), os.path.splitext(os.path.basename(src))[0], {}
     if a.orientations is None:
         sys.exit(f'{src}: --orientations is required for ExaCA sources')
-    if src.endswith('.vtk') and a.directory_rows is None:
-        sys.exit(f'{src}: a VTK file needs --directory (or give the run directory)')
-    if not src.endswith('.vtk') and a.directory_rows is not None:
-        sys.exit(f'{src}: with --directory, give VTK files only (run directories and json in a separate call)')
-    run = exaca_run(src, directory=a.directory_rows)
+    try:
+        run = exaca_run(src, directory=a.directory_rows)
+    except (ValueError, KeyError) as e:
+        sys.exit(str(e).strip('\'"'))
     p = run['params']
-    if 'G' not in p or 'V' not in p:
-        sys.exit(f'{src}: G and V are required in the input json or the directory table')
+    missing = [k for k in ('G', 'V', *a.features) if k not in p]
+    if missing:
+        sys.exit(f'{src}: {", ".join(missing)} not in the input json or the directory table')
     field = read_vtk(run['vtk'])
     field.theta = exaca_theta(field.ids, a.orientations, theta_x=a.theta_x)
     return field, float(p['G']), float(p['V']), int(p.get('seed', 0)), run['name'], p
@@ -54,9 +56,6 @@ def extract_stack(task):
     if isinstance(loaded, list):
         return loaded
     field, G, R, seed, name, params = loaded
-    missing = [f for f in a.features if f not in ('G', 'V') and f not in params]
-    if missing:
-        sys.exit(f'{name}: {", ".join(missing)} not in the run parameters (--features)')
     raw = track_stack(field, verbose=a.verbose)
     view, _, schedule, painted = track_view(field, raw=raw)
     K, kinds = raw.n_layers, schedule_kinds(raw, schedule)

@@ -38,7 +38,7 @@ python train.py --dataset exaca
 `train.py --dataset NAME` reads `dataset_NAME.pkl` from the working directory. `graingnn-extract` is the same
 command after `pip install`.
 
-All run parameters (`extract.exaca_reader.PARAMS`) are kept in each sample as `physical_params['run']`.
+All run parameters (names and units in the `extract.exaca_reader` docstring) are kept in each sample as `physical_params['run']`.
 `--features` puts some of them on the junctions; build the rollout start graphs (`exaca_rollout_data.py`) with the same
 `--features`. Samples with different features cannot be merged.
 

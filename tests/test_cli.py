@@ -1,4 +1,4 @@
-"""Tests for extract.dataset, extract.exaca_reader.exaca_run (json) and the command line (python -m extract).
+"""Tests for extract.dataset and the command line (python -m extract).
 Run with pytest or `python tests/test_cli.py`."""
 import sys, os, json, pickle, types, tempfile, subprocess, importlib.util, numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
@@ -8,7 +8,6 @@ from extract.grain_field import Field
 from extract.stack_tracking import track_stack
 from extract.samples import build_samples
 from extract.dataset import save_samples, load_samples, combine_samples
-from extract.exaca_reader import exaca_run
 from extract.__main__ import main as cli
 REPO = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 
@@ -52,15 +51,6 @@ def test_combine_shuffles_stacks_with_a_fixed_seed():
     assert len(D) == sum(map(len, stacks)) and sorted(set(seeds)) == [1, 2, 3]
     assert seeds == [s.physical_params['seed'] for s in combine_samples(stacks)]                 # deterministic
     assert [s.physical_params['seed'] for s in combine_samples(stacks, seed=None)] == sorted(seeds)   # given order kept
-
-
-def test_exaca_run_json_converts_exaca_units(tmp_path=None):
-    d = write_exaca_run(os.path.join(str(tmp_path or tempfile.mkdtemp()), 'run7'), moving_seeds_stack(speed=0.5), seed=7)
-    run = exaca_run(d)
-    p = run['params']
-    assert p['seed'] == 7 and abs(p['G'] - 1.9) < 1e-9 and abs(p['V'] - 0.558) < 1e-9 and run['name'] == 'run7'
-    assert run['vtk'] == os.path.join(d, 'test.vtk') and os.path.isfile(run['vtk'])
-    assert exaca_run(os.path.join(d, 'input.json')) == run
 
 
 def test_cli_exaca_runs_and_pickles_to_one_dataset(tmp_path=None):

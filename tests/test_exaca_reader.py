@@ -86,6 +86,7 @@ def test_json_way(tmp_path=None):
     p = run['params']
     assert abs(p['G'] - 1.9) < 1e-9 and abs(p['V'] - 0.558) < 1e-9 and p['seed'] == 7 and p['epsilon'] == 0.002
     assert p['surface_site_density'] == 0.074 and p['material'] == 'Inconel625.json' and run['name'] == 'run7'
+    assert run['vtk'] == os.path.join(d, 'test.vtk') and os.path.isfile(run['vtk'])
     assert exaca_run(os.path.join(d, 'input.json')) == run
     expect(ValueError, exaca_run, os.path.join(d, 'test.vtk'), text='directory table')       # a VTK needs the table
 
