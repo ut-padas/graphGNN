@@ -1,0 +1,74 @@
+"""Tests for exaca/make_runs.py: the run inputs, the directory table, and that both reader ways (table and json) give
+the same runs. Run with pytest or `python tests/test_exaca_runs.py`."""
+import sys, os, json, tempfile, importlib.util, numpy as np
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
+sys.path.insert(0, ROOT)
+from extract.exaca_reader import read_directory, exaca_run
+
+spec = importlib.util.spec_from_file_location('make_runs', os.path.join(ROOT, 'exaca', 'make_runs.py'))
+make_runs = importlib.util.module_from_spec(spec); spec.loader.exec_module(make_runs)
+BASE = os.path.join(ROOT, 'extract', 'examples', 'input.json')
+
+
+def generate(args, tmp_path=None):
+    out = os.path.join(str(tmp_path or tempfile.mkdtemp()), 'out')
+    make_runs.main([BASE, out] + args)
+    return out
+
+
+def expect_exit(args):
+    try:
+        make_runs.main(args)
+    except SystemExit as e:
+        assert e.code != 0
+    else:
+        raise AssertionError(f'no error for {args}')
+
+
+def test_random_runs_and_both_reader_ways(tmp_path=None):
+    out = generate(['--runs', '6', '--G', '0.5', '10', '--V', '2', '--epsilon', '0.001', '0.004', '--seed', '1001'], tmp_path)
+    names = open(os.path.join(out, 'tasks.txt')).read().split()
+    assert names == [f'Data{i}' for i in range(1, 7)]
+    rows = read_directory(os.path.join(out, 'directory.csv'))
+    assert list(rows) == names and list(rows['Data1']) == ['epsilon', 'V', 'G', 'surface_site_density', 'material', 'random_seed']
+    for i, name in enumerate(names):
+        cfg = json.load(open(os.path.join(out, name, 'input.json')))
+        assert cfg['RandomSeed'] == 1001 + i and cfg['Printing']['OutputFile'] == name and cfg['Printing']['PathToOutput'] == './'
+        assert np.isclose(cfg['Domain']['TimeStep'], 0.25 / (144 * 2.0))
+        t = exaca_run(os.path.join(out, name, name + '.vtk'), rows)                   # table way
+        j = exaca_run(os.path.join(out, name))                                          # json way
+        assert t['name'] == j['name'] == name and t['vtk'] == j['vtk']
+        assert t['params'].keys() == j['params'].keys()
+        for k, v in t['params'].items():
+            assert (np.isclose(v, j['params'][k], rtol=1e-12) if isinstance(v, float) else v == j['params'][k]), (k, v, j['params'][k])
+        p = t['params']
+        assert 0.5 <= p['G'] <= 10 and p['V'] == 2.0 and 0.001 <= p['epsilon'] <= 0.004 and p['material'] == 'Inconel625.json'
+    assert len({r['epsilon'] for r in rows.values()}) == 6                              # drawn per run
+    again = generate(['--runs', '6', '--G', '0.5', '10', '--V', '2', '--epsilon', '0.001', '0.004', '--seed', '1001'])
+    assert open(os.path.join(again, 'directory.csv')).read() == open(os.path.join(out, 'directory.csv')).read()
+
+
+def test_grid_runs(tmp_path=None):
+    out = generate(['--grid', '--G', '0.5', '5', '--V', '0.2', '2', '--epsilon', '0.002', '--repeats', '3',
+                    '--prefix', 'run', '--steps-per-cell', '0'], tmp_path)
+    rows = read_directory(os.path.join(out, 'directory.csv'))
+    assert len(rows) == 12 and list(rows)[0] == 'run1'
+    combos = [(r['G'], r['V']) for r in rows.values()]
+    assert sorted(set(combos)) == [(500000.0, 0.2), (500000.0, 2.0), (5000000.0, 0.2), (5000000.0, 2.0)]
+    assert all(combos.count(c) == 3 for c in set(combos)) and len({r['random_seed'] for r in rows.values()}) == 12
+    assert json.load(open(os.path.join(out, 'run1', 'input.json')))['Domain']['TimeStep'] == json.load(open(BASE))['Domain']['TimeStep']
+    assert json.load(open(os.path.join(out, 'make_runs.json')))['repeats'] == 3
+
+
+def test_refuses_bad_input(tmp_path=None):
+    out = generate(['--runs', '1', '--G', '1', '--V', '1', '--epsilon', '0.002'], tmp_path)
+    expect_exit([BASE, out, '--runs', '1', '--G', '1', '--V', '1', '--epsilon', '0.002'])               # not empty
+    fresh = os.path.join(str(tmp_path or tempfile.mkdtemp()), 'fresh')
+    expect_exit([BASE, fresh, '--G', '1', '--V', '1', '--epsilon', '0.002'])                            # no --runs
+    expect_exit([BASE, fresh, '--runs', '2', '--G', '1', '2', '3', '--V', '1', '--epsilon', '0.002'])   # 3 values, no grid
+
+
+if __name__ == '__main__':
+    for name, fn in list(globals().items()):
+        if name.startswith('test_'):
+            fn(); print('ok', name)
