@@ -112,13 +112,24 @@ def test_cli_table_way(tmp_path=None):
     s0 = next(s for s in S if s.physical_params['seed'] == 0)
     assert abs(s0.physical_params['G'] - 0.05) < 1e-12 and s0.physical_params['R'] == 0.005
     assert s0.physical_params['run']['epsilon'] == 0.015 and s0.physical_params['run']['material'] == 'SS316L.json'
+    eps = os.path.join(d, 'eps.pkl')
+    cli(['--data', os.path.join(d, 'Data1.vtk'), eps, '--directory', table, '--orientations', csv, '--span', '3',
+         '--features=["G","V","epsilon"]'])
+    e = load_samples(eps)[0]
+    assert e.features['joint'] == ['x', 'y', 'z', 'G', 'V', 'epsilon', 'span', 'dx', 'dy']
+    assert np.allclose(e.feature_dicts['joint'][:, 5], 0.015 / 0.004)
     again = os.path.join(d, 'again.pkl')
     cli([again, '--data=' + os.path.join(d, 'Data1.vtk'), '--directory', table, '--orientations', csv, '--span', '3'])
     assert {s.physical_params['seed'] for s in load_samples(again)} == {0}
     for args in (['--data', os.path.join(d, 'Data1.vtk'), out, '--orientations', csv],      # no table
                  ['--data', os.path.join(d, 'Data1.vtk'), out, '--directory', table],        # no orientations
                  [os.path.join(d, 'src'), out, '--data', os.path.join(d, 'Data1.vtk'),       # json way mixed in
-                  '--directory', table, '--orientations', csv]):
+                  '--directory', table, '--orientations', csv],
+                 [os.path.join(d, 'src'), out, '--orientations', csv, '--features', 'G,V,epsilon'],   # json without epsilon
+                 [eps, out, '--data', os.path.join(d, 'Data2.vtk'), '--directory', table,           # layouts differ
+                  '--orientations', csv],
+                 ['--data', os.path.join(d, 'Data1.vtk'), out, '--directory', table, '--orientations', csv,
+                  '--features', 'G,material']):
         expect(SystemExit, cli, args)
 
 

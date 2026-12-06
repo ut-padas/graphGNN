@@ -5,12 +5,14 @@ The stack is tracked with extract (layers 1-3 view), then resampled onto the leg
 images (nearest neighbour) and 0.4 um frames from z = 2 um, so test.py, GNN_update and the QoIs run unchanged.
 usage: python exaca_rollout_data.py <run dir | input json> --orientations csv --save_dir graphs/exaca/
        python exaca_rollout_data.py Data1.vtk --directory table --orientations csv --save_dir graphs/exaca/
+--features sets the run parameters on the junctions as in extract (default G,V); use the value the model was trained with.
 """
 import argparse, os, re
 from collections import defaultdict
 import numpy as np, dill
 from scipy.interpolate import griddata
 from extract.exaca_reader import read_vtk, exaca_theta, exaca_run
+from extract.samples import parse_features, param_columns, joint_features
 from extract.stack_tracking import track_stack
 from extract.graingnn_view import track_view
 from graph_trajectory import graph_trajectory
@@ -85,6 +87,16 @@ def build(vtk, orientations, G, R, seed, theta_x='tilted', verbose=False):
                            eliminations=sum(len(e) for e in events), error_layer=float(traj.error_layer))
 
 
+def set_joint_params(hg, params, features):
+    """Replace the legacy G, R junction columns of hg (x, y, z, G, R, span, dx, dy) by the scaled run parameters
+    `features`, as extract.samples lays them out: x, y, z, <features>, span, dx, dy."""
+    names, x = hg.features['joint'], hg.feature_dicts['joint']
+    assert names == ['x', 'y', 'z', 'G', 'R', 'span', 'dx', 'dy'], names
+    cols = np.tile(param_columns(params, features), (len(x), 1))
+    hg.feature_dicts['joint'] = np.hstack([x[:, :3], cols, x[:, 5:]])
+    hg.features['joint'] = joint_features(features) + ['dx', 'dy']
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     p.add_argument('source', help='ExaCA run directory or input json; or a VTK file with --directory')
@@ -92,6 +104,7 @@ def main():
     p.add_argument('--orientations', required=True)
     p.add_argument('--save_dir', default='./graphs/exaca/')
     p.add_argument('--theta-x', choices=('tilted', 'lateral'), default='tilted')
+    p.add_argument('--features', default='G,V', help='run parameters on the junctions (default G,V; also epsilon)')
     p.add_argument('--span', type=int, help='frames per step (default: the training grid value at G, R)')
     p.add_argument('-v', '--verbose', action='store_true')
     a = p.parse_args()
@@ -99,7 +112,11 @@ def main():
         run = exaca_run(a.source, directory=a.directory)
     except (ValueError, KeyError) as e:
         p.error(str(e).strip("'\""))
-    missing = [k for k in ('G', 'V', 'seed') if k not in run['params']]
+    try:
+        a.features = parse_features(a.features)
+    except ValueError as e:
+        p.error(str(e))
+    missing = [k for k in ('G', 'V', 'seed', *a.features) if k not in run['params']]
     if missing:
         p.error(f'{a.source}: {", ".join(missing)} not in the input json or the directory table')
     a.G, a.R, a.seed = float(run['params']['G']), float(run['params']['V']), int(run['params']['seed'])
@@ -113,6 +130,7 @@ def main():
         hg0.span = int(griddata(np.array([grid['G'], grid['R']]).T, np.array(grid['span']), (G_, R_), method='nearest'))
     hg0.form_gradient(prev=None, nxt=None, event_list=None, elim_list=None)
     hg0.append_history([])
+    set_joint_params(hg0, run['params'], a.features)
     name = f'seed{a.seed}_G{round(a.G, 3)}_R{round(a.R, 3)}_span{hg0.span}.pkl'
     with open(os.path.join(a.save_dir, name), 'wb') as f:
         dill.dump([hg0], f)

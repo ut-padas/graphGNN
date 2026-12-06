@@ -9,7 +9,7 @@ from extract.slice_graph import build_slice_graph
 from extract.stack_tracking import track_stack
 from extract.trajectory import EVENT_DTYPE
 from extract.graingnn_view import dead_schedule, paint_dead, track_view
-from extract.samples import build_samples, calibrate_span, span_choices, summary, SCALING, NO_EDGE, Z_RANGE_UM
+from extract.samples import parse_features, build_samples, calibrate_span, span_choices, summary, SCALING, NO_EDGE, Z_RANGE_UM
 
 PER = (True, True)
 
@@ -67,7 +67,7 @@ def test_static_samples():
     assert len(samples) == 4 and [s.physical_params['height'] for s in samples] == [0, 1, 2, 3]
     s = samples[0]; nG, J = len(traj.gids), traj.n_slots
     assert s.features == {'grain': ['x', 'y', 'z', 'area', 'cosx', 'sinx', 'cosz', 'sinz', 'span', 'darea'],
-                          'joint': ['x', 'y', 'z', 'G', 'R', 'span', 'dx', 'dy']}
+                          'joint': ['x', 'y', 'z', 'G', 'V', 'span', 'dx', 'dy']}
     assert s.feature_dicts['grain'].shape == (nG, 10) and s.feature_dicts['joint'].shape == (J, 8)
     assert s.target_dicts['grain'].shape == (nG, 1) and s.target_dicts['joint'].shape == (J, 2)
     assert np.allclose(s.target_dicts['grain'], 0) and np.allclose(s.target_dicts['joint'], 0)
@@ -87,6 +87,33 @@ def test_static_samples():
     w = s.edge_weight_dicts[('joint', 'connect', 'joint')]; assert w.shape == (3 * J, 1) and (w > 0).all() and (w < 0.5).all()
     assert np.allclose(samples[2].feature_dicts['joint'][:, 6:8], 0) and np.allclose(samples[2].feature_dicts['grain'][:, 9], 0)
     assert len(s.target_dicts['edge']) == 3 * J and len(s.mask['edge']) == 3 * J
+
+
+def test_run_parameters_on_the_junctions():
+    S = voronoi_image(seeds()); ids = np.stack([S] * 6)
+    traj = track_stack(Field(ids=ids, cell=0.5, dz=0.25))
+    base = build_samples(traj, G=5.0, R=1.0, span=2)
+    eps = build_samples(traj, G=5.0, R=1.0, span=2, params={'epsilon': 0.002}, features=('G', 'V', 'epsilon'))
+    s, e = base[2], eps[2]
+    assert e.features['joint'] == ['x', 'y', 'z', 'G', 'V', 'epsilon', 'span', 'dx', 'dy']
+    assert e.feature_dicts['joint'].shape == (traj.n_slots, 9) and np.allclose(e.feature_dicts['joint'][:, 5], 0.5)
+    assert np.array_equal(np.delete(e.feature_dicts['joint'], 5, axis=1), s.feature_dicts['joint'])
+    only = build_samples(traj, G=5.0, R=1.0, span=2, params={'epsilon': 0.001}, features=('epsilon',))[0]
+    assert only.features['joint'] == ['x', 'y', 'z', 'epsilon', 'span', 'dx', 'dy'] and np.allclose(only.feature_dicts['joint'][:, 3], 0.25)
+    assert parse_features('G,V') == ('G', 'V') and parse_features('["G","V","epsilon"]') == ('G', 'V', 'epsilon')
+    for bad in ('G,material', 'G,G'):
+        try:
+            parse_features(bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(bad)
+    try:
+        build_samples(traj, G=5.0, R=1.0, span=2, features=('G', 'V', 'epsilon'))
+    except KeyError as err:
+        assert 'epsilon' in str(err)
+    else:
+        raise AssertionError('no KeyError without epsilon')
 
 
 def test_drifting_samples_have_exact_labels_and_history():
@@ -161,7 +188,7 @@ def test_samples_feed_the_model():
         print('skipped (', err, ')'); return
     ids = moving_seeds_stack(speed=0.5)
     traj = track_stack(Field(ids=ids, cell=1.0, dz=1.0))
-    samples = build_samples(traj, 2.0, 1.0, span=3)
+    samples = build_samples(traj, 2.0, 1.0, span=3, params={'epsilon': 0.002}, features=('G', 'V', 'epsilon'))
     ds = DynamicHeteroGraphTemporalSignal(samples); b = ds[0]
     hp = regressor(0); hp.features, hp.targets, hp.device, hp.metadata = samples[0].features, samples[0].targets, 'cpu', b.metadata()
     model = GrainNN_regressor(hp, False, True); model.eval()
@@ -171,6 +198,9 @@ def test_samples_feed_the_model():
     assert out['joint'].shape == (J, 2) and out['grain'].shape[0] == nG and out['edge'].shape == (b['mask']['edge'].shape[0],)
     loss = torch.mean(b['mask']['joint'] * (b.y_dict['joint'] - out['joint']) ** 2) + torch.mean(b['mask']['edge'] * (b.y_dict['edge'] - out['edge']) ** 2)
     assert torch.isfinite(loss)
+    x = {k: v.clone() for k, v in b.x_dict.items()}
+    model.update(x, out, {})                                        # rollout step: history into the last two columns
+    assert torch.equal(x['joint'][:, 3:7], b.x_dict['joint'][:, 3:7]) and torch.equal(x['joint'][:, -2:], out['joint'])
     print('   ', summary(samples, traj).replace('\n', '\n    '))
 
 

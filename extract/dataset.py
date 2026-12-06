@@ -23,6 +23,9 @@ def load_samples(path):
 def combine_samples(stacks, seed=35):
     """One list from the sample lists of several stacks, in a stack order shuffled with `seed` (None: the given order)."""
     stacks = list(stacks)
+    layouts = {(tuple(s.features['grain']), tuple(s.features['joint'])) for stack in stacks for s in stack}
+    if len(layouts) > 1:
+        raise ValueError(f'samples with different features cannot be combined: {sorted(layouts)}')
     if seed is not None:
         random.Random(seed).shuffle(stacks)
     return [s for stack in stacks for s in stack]

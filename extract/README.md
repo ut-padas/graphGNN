@@ -39,6 +39,8 @@ python train.py --dataset exaca
 command after `pip install`.
 
 All run parameters (`extract.exaca_reader.PARAMS`) are kept in each sample as `physical_params['run']`.
+`--features` puts some of them on the junctions; build the rollout start graphs (`exaca_rollout_data.py`) with the same
+`--features`. Samples with different features cannot be merged.
 
 The stacks are shuffled with a fixed seed into one list; `train.py` takes the tail as the validation split. On a
 cluster, extract each run in its own job to its own pickle and merge the pickles with one call.
@@ -48,6 +50,7 @@ cluster, extract each run in its own job to its own pickle and merge the pickles
 | `--data VTK ...` | | ExaCA VTK files, as sources |
 | `--directory TABLE` | | run parameters, one row per VTK file name |
 | `--orientations CSV` | | required for ExaCA sources |
+| `--features NAMES` | G,V | run parameters on the junctions, between z and span: `G` (1 - G/10), `V` (V/2), `epsilon` (/0.004) |
 | `--G`, `--R`, `--seed` | from the file name | for a cuPF h5 file: K/um, m/s, integer |
 | `--span N` | per stack | layers between a state and its labels; default: the largest span with fewer than 9 switches and 4.5 eliminations per window |
 | `--smooth N` | 5 | window in layers of the line fit along z applied to junction tracks; `0` keeps the raw positions |
@@ -78,7 +81,7 @@ layout of `graph_datastruct.GrainHeterograph`:
 
 | attribute | content |
 |---|---|
-| `feature_dicts` | `grain` (G, 10): x, y, z, area, cosx, sinx, cosz, sinz, span, darea history; `joint` (J, 8): x, y, z, G, R, span, dx, dy history |
+| `feature_dicts` | `grain` (G, 10): x, y, z, area, cosx, sinx, cosz, sinz, span, darea history; `joint` (J, 6 + features): x, y, z, features (G, V), span, dx, dy history |
 | `target_dicts` | `grain` darea x20; `joint` dx, dy x5; `grain_event` eliminated; `edge_event` neighbour switch (1), kept (0), gone (-100); `edge` signed length change x2.5 |
 | `mask` | `grain` has cells; `joint` same junction with the same grains at k and k + span; `edge` still joined |
 | `edge_index_dicts`, `edge_weight_dicts` | grain -> joint and joint -> grain (distance to centroid), joint -> joint (edge length) |

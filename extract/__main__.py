@@ -6,6 +6,7 @@ GrainGNN training samples from solidified grain-id stacks. A source is
   a cuPF h5 file (alpha or cross_sec)          G, R, seed from the file name
   a pickle written by this command             included as it is
 ExaCA sources need --orientations. VTK files can also be given with --data; the output pickle may then come last.
+--features chooses the run parameters on the junctions (default G,V; also epsilon), scaled as in samples.PARAM_SCALE.
 Each stack is tracked (stack_tracking), reduced to what GrainGNN represents
 (graingnn_view) and cut into samples (samples); several sources become one dataset in a shuffled stack order (dataset).
 """
@@ -17,7 +18,7 @@ from .cupf_reader import read_cupf, cupf_params
 from .stack_tracking import track_stack
 from .trajectory import smooth_tracks
 from .graingnn_view import track_view, schedule_kinds
-from .samples import build_samples, calibrate_span, span_choices, summary, Z_RANGE_UM
+from .samples import parse_features, build_samples, calibrate_span, span_choices, summary, Z_RANGE_UM
 from .dataset import save_samples, load_samples, combine_samples
 
 
@@ -53,6 +54,9 @@ def extract_stack(task):
     if isinstance(loaded, list):
         return loaded
     field, G, R, seed, name, params = loaded
+    missing = [f for f in a.features if f not in ('G', 'V') and f not in params]
+    if missing:
+        sys.exit(f'{name}: {", ".join(missing)} not in the run parameters (--features)')
     raw = track_stack(field, verbose=a.verbose)
     view, _, schedule, painted = track_view(field, raw=raw)
     K, kinds = raw.n_layers, schedule_kinds(raw, schedule)
@@ -64,7 +68,8 @@ def extract_stack(task):
     if a.smooth > 1:
         smooth_tracks(view, a.smooth)
     span = a.span or calibrate_span(view, span_choices(view.dz, K))
-    samples = build_samples(view, G, R, span=span, seed=seed, z_range_um=a.z_range, params=params)
+    samples = build_samples(view, G, R, span=span, seed=seed, z_range_um=a.z_range, params=params,
+                            features=a.features)
     extra = ''.join(f' {k} {params[k]}' for k in ('epsilon', 'material') if k in params)
     print(f'{name}: span {span} layers = {span * view.dz:.2f} um; G {G} R {R} seed {seed}{extra}\n{name}: ' + summary(samples, view).replace('\n', f'\n{name}: '))
     if a.save_traj:
@@ -82,6 +87,8 @@ def main(argv=None):
     p.add_argument('--data', nargs='+', default=[], metavar='VTK', help='ExaCA VTK files, as sources')
     p.add_argument('--directory', help='table of run parameters, one row per VTK file name (extract.exaca_reader.read_directory)')
     p.add_argument('--orientations', help='ExaCA orientation csv, share/ExaCA/GrainOrientationVectors.csv (required for ExaCA sources)')
+    p.add_argument('--features', default='G,V', help='run parameters on the junctions, comma separated (default G,V; '
+                   'names in extract.samples.PARAM_SCALE: G, V, epsilon)')
     p.add_argument('--theta-x', choices=('tilted', 'lateral'), default='tilted', help='ExaCA theta_x definition (exaca_theta)')
     p.add_argument('--G', type=float, help='K/um, for a cuPF file without them in its name')
     p.add_argument('--R', type=float, help='m/s, for a cuPF file without them in its name')
@@ -102,6 +109,10 @@ def main(argv=None):
     a.out, sources = paths[-1], paths[:-1] + data
     if not sources:
         p.error('no source given')
+    try:
+        a.features = parse_features(a.features)
+    except ValueError as e:
+        p.error(str(e))
     a.directory_rows = read_directory(a.directory) if a.directory else None
     tasks = [(src, a) for src in sources]
     if a.jobs > 1:
@@ -110,7 +121,10 @@ def main(argv=None):
             stacks = pool.map(worker, tasks)
     else:
         stacks = [extract_stack(t) for t in tasks]
-    samples = combine_samples(stacks, seed=None if len(stacks) == 1 or a.shuffle_seed < 0 else a.shuffle_seed)
+    try:
+        samples = combine_samples(stacks, seed=None if len(stacks) == 1 or a.shuffle_seed < 0 else a.shuffle_seed)
+    except ValueError as e:
+        sys.exit(str(e))
     save_samples(samples, a.out)
     print(f'{len(samples)} samples from {len(stacks)} sources -> {a.out}')
 

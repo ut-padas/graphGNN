@@ -2,7 +2,7 @@
 
 A sample is the state of one layer k with the labels of layer k + span, in the attribute layout of
 graph_datastruct.GrainHeterograph so that train.py and data_loader.py read it unchanged:
-  features   grain: x, y, z, area, cosx, sinx, cosz, sinz, span, darea     joint: x, y, z, G, R, span, dx, dy
+  features   grain: x, y, z, area, cosx, sinx, cosz, sinz, span, darea     joint: x, y, z, <run parameters>, span, dx, dy
   targets    grain: darea (x20)                                            joint: dx, dy (x5)
   events     grain_event: the grain is gone at k + span.  edge_event: the two junctions are still joined at
              k + span by a boundary between a different pair of grains while both grains of the old pair still
@@ -16,8 +16,9 @@ graph_datastruct.GrainHeterograph so that train.py and data_loader.py read it un
              the junction-to-centroid distance; joint -> joint (connect) in both directions, weighted by the
              straight length.
 Units: positions in the unit square (cells / image size), area as a fraction of the slice, z and span as
-fractions of Z_RANGE_UM (the height of the paper's trajectories: 120 frames of 0.4 um), G and R as 1 - G/10 and
-R/2 as in the paper. Displacements are the shortest periodic difference and positions stay in the unit square.
+fractions of Z_RANGE_UM (the height of the paper's trajectories: 120 frames of 0.4 um), the run parameters as in
+PARAM_SCALE (default G, V: 1 - G/10 and V/2 as in the paper). Displacements are the shortest periodic difference
+and positions stay in the unit square.
 Grain ids inside a sample are 1..G in the row order of the Trajectory; `gids` keeps the original ids. The history
 columns (darea, dx, dy) hold the change over the previous span, zero for a junction that was not there. A junction
 that is gone at k + span carries the legacy signature target -5 * (x, y), i.e. a zero next row, and is masked.
@@ -30,7 +31,10 @@ from types import SimpleNamespace
 from .periodic_grid import wrap_delta
 
 GRAIN_FEATURES = ['x', 'y', 'z', 'area', 'cosx', 'sinx', 'cosz', 'sinz', 'span']
-JOINT_FEATURES = ['x', 'y', 'z', 'G', 'R', 'span']
+PARAM_FEATURES = ('G', 'V')                       # default run parameters on the junctions, between z and span
+PARAM_SCALE = {'G': lambda G: 1 - G / 10,         # K/um
+               'V': lambda V: V / 2,              # m/s
+               'epsilon': lambda e: e / 0.004}
 HISTORY = {'grain': ['darea'], 'joint': ['dx', 'dy']}
 TARGETS = {'grain': ['darea'], 'joint': ['dx', 'dy']}
 SCALING = {'grain': 20, 'joint': 5}
@@ -40,11 +44,32 @@ SPAN_CHOICES_UM = (2.4, 3.2, 4.0, 4.8, 6.0, 8.0, 9.6, 12.0, 16.0, 24.0, 48.0)   
 NO_EDGE = -100
 
 
-def new_sample(span):
+def joint_features(params=PARAM_FEATURES):
+    return ['x', 'y', 'z', *params, 'span']
+
+
+def parse_features(text):
+    """'G,V,epsilon' or '["G","V","epsilon"]' -> ('G', 'V', 'epsilon'); names must be in PARAM_SCALE."""
+    names = tuple(n.strip(' \'"') for n in text.strip('[] ').split(',') if n.strip(' \'"'))
+    bad = [n for n in names if n not in PARAM_SCALE]
+    if bad or len(set(names)) != len(names):
+        raise ValueError(f'features {text!r}: each once, from {list(PARAM_SCALE)}')
+    return names
+
+
+def param_columns(params, features=PARAM_FEATURES):
+    """The scaled values of the run parameters `features` (PARAM_SCALE), in that order."""
+    missing = [f for f in features if f not in params]
+    if missing:
+        raise KeyError(f'{missing} not among the run parameters {sorted(params)}')
+    return np.array([PARAM_SCALE[f](float(params[f])) for f in features])
+
+
+def new_sample(span, features=PARAM_FEATURES):
     """One training sample: a plain namespace (so the pickle loads without this package) whose attribute names
     follow graph_datastruct.GrainHeterograph."""
     return SimpleNamespace(
-        features={'grain': GRAIN_FEATURES + HISTORY['grain'], 'joint': JOINT_FEATURES + HISTORY['joint']},
+        features={'grain': GRAIN_FEATURES + HISTORY['grain'], 'joint': joint_features(features) + HISTORY['joint']},
         targets={k: list(v) for k, v in TARGETS.items()},
         events={'grain_event': 'elimination', 'edge_event': 'rotation'},
         edge_type=list(EDGE_TYPES), targets_scaling=dict(SCALING),
@@ -112,16 +137,16 @@ def grain_state(P, k, p, span_feature):
     return grain
 
 
-def joint_state(P, k, p, G, R, span_feature):
-    """(J, 8) junction features of layer k: position, z, G, R, span and the displacement over the previous span
-    for a junction that was already there at p."""
-    occ, t = P.occupied[k], P.traj.track
-    joint = np.zeros((P.pos.shape[1], len(JOINT_FEATURES) + len(HISTORY['joint'])))
+def joint_state(P, k, p, values, span_feature):
+    """(J, 6 + len(values)) junction features of layer k: position, z, the scaled run parameters, span and the
+    displacement over the previous span for a junction that was already there at p."""
+    occ, t, n = P.occupied[k], P.traj.track, len(values)
+    joint = np.zeros((P.pos.shape[1], 4 + n + len(HISTORY['joint'])))
     joint[occ, 0:2] = P.pos[k, occ]
-    joint[:, 2], joint[:, 3], joint[:, 4], joint[:, 5] = P.z[k], 1 - G / 10, R / 2, span_feature
+    joint[:, 2], joint[:, 3:3 + n], joint[:, 3 + n] = P.z[k], values, span_feature
     if p is not None:
         same = occ & P.occupied[p] & (t[k] == t[p])
-        joint[same, 6:8] = SCALING['joint'] * unit_delta(P.pos[k, same], P.pos[p, same], P.traj.periodic)
+        joint[same, -2:] = SCALING['joint'] * unit_delta(P.pos[k, same], P.pos[p, same], P.traj.periodic)
     return joint
 
 
@@ -173,18 +198,21 @@ def grain_joint_edges(P, k):
     return np.vstack([g_rows, j_rows]).astype(np.int64), w[:, None]
 
 
-def build_samples(traj, G, R, span=None, stride=None, seed=0, z_range_um=Z_RANGE_UM, use_smooth=True, params=None):
+def build_samples(traj, G, R, span=None, stride=None, seed=0, z_range_um=Z_RANGE_UM, use_smooth=True, params=None,
+                  features=PARAM_FEATURES):
     """Samples of every snapshot k = 0, stride, 2 stride, ... with k + span inside the stack (see module docstring).
 
     span      layers (default: calibrate_span);  stride   layers between snapshots (default span // 2)
     A snapshot is skipped when layer k, k + span or the history layer k - span is not valid.
     params    all parameters of the run (exaca_reader.exaca_run), kept as physical_params['run']
+    features  the run parameters on the junctions (G is G, V is R, the others from params)
     """
     K = traj.n_layers
     span = int(span) if span else calibrate_span(traj, span_choices(traj.dz, K))
     stride = max(1, int(stride) if stride else span // 2)
     span_feature = span * traj.dz / z_range_um
     P = prepare(traj, z_range_um, use_smooth)
+    values = param_columns({**(params or {}), 'G': G, 'V': R}, features)
     samples = []
     for k in range(0, K - span, stride):
         n, p = k + span, (k - span if k - span >= 0 else None)
@@ -194,8 +222,8 @@ def build_samples(traj, G, R, span=None, stride=None, seed=0, z_range_um=Z_RANGE
         connect, connect_w, edge_event, edge_target, edge_mask = edge_labels(P, k, n, stays)
         push, push_w = grain_joint_edges(P, k)
         live = P.alive[k]
-        s = new_sample(span)
-        s.feature_dicts = {'grain': grain_state(P, k, p, span_feature), 'joint': joint_state(P, k, p, G, R, span_feature)}
+        s = new_sample(span, features)
+        s.feature_dicts = {'grain': grain_state(P, k, p, span_feature), 'joint': joint_state(P, k, p, values, span_feature)}
         s.target_dicts = {'grain': (SCALING['grain'] * (P.area[n] - P.area[k]))[:, None], 'joint': target,
                           'grain_event': (live & ~P.alive[n]).astype(int), 'edge_event': edge_event, 'edge': edge_target}
         s.mask = {'grain': live.astype(int)[:, None], 'joint': mask.astype(int)[:, None], 'edge': edge_mask}
