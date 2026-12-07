@@ -4,7 +4,6 @@
 The stack is tracked with extract (layers 1-3 view), then resampled onto the legacy frame of reference: 0.08 um / 501 px
 images (nearest neighbour) and 0.4 um frames from z = 2 um, so test.py, GNN_update and the QoIs run unchanged.
 usage: python exaca_rollout_data.py <run dir | input json> --orientations csv --save_dir graphs/exaca/
-       python exaca_rollout_data.py Data1.vtk --directory table --orientations csv --save_dir graphs/exaca/
 --features sets the run parameters on the junctions as in extract (default G,V); use the value the model was trained with.
 """
 import argparse, os, re
@@ -99,8 +98,7 @@ def set_joint_params(hg, params, features):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    p.add_argument('source', help='ExaCA run directory or input json; or a VTK file with --directory')
-    p.add_argument('--directory', help='table of run parameters, one row per VTK file name')
+    p.add_argument('source', help='ExaCA run directory or input json')
     p.add_argument('--orientations', required=True)
     p.add_argument('--save_dir', default='./graphs/exaca/')
     p.add_argument('--theta-x', choices=('tilted', 'lateral'), default='tilted')
@@ -109,8 +107,8 @@ def main():
     p.add_argument('-v', '--verbose', action='store_true')
     a = p.parse_args()
     try:
-        run = exaca_run(a.source, directory=a.directory)
-    except (ValueError, KeyError) as e:
+        run = exaca_run(a.source)
+    except (ValueError, OSError) as e:
         p.error(str(e).strip("'\""))
     try:
         a.features = parse_features(a.features)
@@ -118,7 +116,7 @@ def main():
         p.error(str(e))
     missing = [k for k in ('G', 'V', 'seed', *a.features) if k not in run['params']]
     if missing:
-        p.error(f'{a.source}: {", ".join(missing)} not in the input json or the directory table')
+        p.error(f'{a.source}: {", ".join(missing)} not in the input json')
     a.G, a.R, a.seed = float(run['params']['G']), float(run['params']['V']), int(run['params']['seed'])
     os.makedirs(a.save_dir, exist_ok=True)
     traj, hg0, info = build(run['vtk'], a.orientations, a.G, a.R, a.seed, a.theta_x, a.verbose)

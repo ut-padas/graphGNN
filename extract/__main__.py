@@ -2,10 +2,8 @@
 
 GrainGNN training samples from solidified grain-id stacks. A source is
   an ExaCA run directory, or its input json    the VTK file and the parameters from the json
-  an ExaCA GrainID VTK file, with --directory  the parameters from the table row named like the file (without .vtk)
-  a cuPF h5 file (alpha or cross_sec)          G, R, seed from the file name
   a pickle written by this command             included as it is
-ExaCA sources need --orientations. VTK files can also be given with --data; the output pickle may then come last.
+--directory TABLE adds the run directories named in the first column of the table. ExaCA sources need --orientations.
 --features chooses the run parameters on the junctions (default G,V; also epsilon), scaled as in samples.PARAM_SCALE.
 Each stack is tracked (stack_tracking), reduced to what GrainGNN represents
 (graingnn_view) and cut into samples (samples); several sources become one dataset in a shuffled stack order (dataset).
@@ -13,8 +11,7 @@ Each stack is tracked (stack_tracking), reduced to what GrainGNN represents
 import argparse, os, sys
 import multiprocessing
 import numpy as np
-from .exaca_reader import read_vtk, exaca_theta, exaca_run, read_directory
-from .cupf_reader import read_cupf, cupf_params
+from .exaca_reader import read_vtk, exaca_theta, exaca_run, directory_runs
 from .stack_tracking import track_stack
 from .trajectory import smooth_tracks
 from .graingnn_view import track_view, schedule_kinds
@@ -26,24 +23,16 @@ def load_source(src, a):
     """One source -> (Field with theta, G, R, seed, name, run parameters), or the sample list of a pickle."""
     if src.endswith('.pkl'):
         return load_samples(src)
-    if src.endswith('.h5'):
-        field = read_cupf(src)
-        G, R, seed = (v if v is not None else d for v, d in zip(cupf_params(src), (a.G, a.R, a.seed)))
-        if G is None or R is None:
-            sys.exit(f'{src}: --G and --R are required')
-        if set(a.features) - {'G', 'V'}:
-            sys.exit(f'{src}: a cuPF file has only G and V (--features)')
-        return field, float(G), float(R), int(seed), os.path.splitext(os.path.basename(src))[0], {}
     if a.orientations is None:
         sys.exit(f'{src}: --orientations is required for ExaCA sources')
     try:
-        run = exaca_run(src, directory=a.directory_rows)
-    except (ValueError, KeyError) as e:
+        run = exaca_run(src)
+    except (ValueError, OSError) as e:
         sys.exit(str(e).strip('\'"'))
     p = run['params']
     missing = [k for k in ('G', 'V', *a.features) if k not in p]
     if missing:
-        sys.exit(f'{src}: {", ".join(missing)} not in the input json or the directory table')
+        sys.exit(f'{src}: {", ".join(missing)} not in the input json')
     field = read_vtk(run['vtk'])
     field.theta = exaca_theta(field.ids, a.orientations, theta_x=a.theta_x)
     return field, float(p['G']), float(p['V']), int(p.get('seed', 0)), run['name'], p
@@ -81,17 +70,13 @@ def extract_stack(task):
 def main(argv=None):
     p = argparse.ArgumentParser(prog='python -m extract', description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('paths', nargs='*', metavar='source ... out',
-                   help='sources (ExaCA run directory or input json, ExaCA VTK, cuPF h5, sample pickle), then the output '
+                   help='sources (ExaCA run directory or input json, sample pickle), then the output '
                         'sample pickle (train.py --dataset NAME reads dataset_NAME.pkl)')
-    p.add_argument('--data', nargs='+', default=[], metavar='VTK', help='ExaCA VTK files, as sources')
-    p.add_argument('--directory', help='table of run parameters, one row per VTK file name (extract.exaca_reader.read_directory)')
+    p.add_argument('--directory', metavar='TABLE', help='directory table (make_runs.py); its runs are added as sources')
     p.add_argument('--orientations', help='ExaCA orientation csv, share/ExaCA/GrainOrientationVectors.csv (required for ExaCA sources)')
     p.add_argument('--features', default='G,V', help='run parameters on the junctions, comma separated (default G,V; '
                    'names in extract.samples.PARAM_SCALE: G, V, epsilon)')
     p.add_argument('--theta-x', choices=('tilted', 'lateral'), default='tilted', help='ExaCA theta_x definition (exaca_theta)')
-    p.add_argument('--G', type=float, help='K/um, for a cuPF file without them in its name')
-    p.add_argument('--R', type=float, help='m/s, for a cuPF file without them in its name')
-    p.add_argument('--seed', type=int, default=0, help='for a cuPF file without it in its name')
     p.add_argument('--span', type=int, help='layers (default: calibrated from the event rates of each stack)')
     p.add_argument('--smooth', type=int, default=5, help='smooth_tracks window in layers; 0 keeps the raw positions')
     p.add_argument('--z-range', type=float, default=Z_RANGE_UM, help='um, the height z and span are scaled by')
@@ -100,19 +85,20 @@ def main(argv=None):
     p.add_argument('--jobs', type=int, default=1, help='stacks extracted in parallel')
     p.add_argument('-v', '--verbose', action='store_true')
     a = p.parse_args(argv)
-    paths, data = list(a.paths), list(a.data)
-    if not paths and data and data[-1].endswith('.pkl'):
-        paths = [data.pop()]                                         # --data a.vtk b.vtk out.pkl
-    if not paths:
+    if not a.paths:
         p.error('the output pickle is required')
-    a.out, sources = paths[-1], paths[:-1] + data
+    a.out, sources = a.paths[-1], a.paths[:-1]
+    if a.directory:
+        try:
+            sources += directory_runs(a.directory)
+        except (OSError, ValueError) as e:
+            p.error(str(e))
     if not sources:
         p.error('no source given')
     try:
         a.features = parse_features(a.features)
     except ValueError as e:
         p.error(str(e))
-    a.directory_rows = read_directory(a.directory) if a.directory else None
     tasks = [(src, a) for src in sources]
     if a.jobs > 1:
         from extract.__main__ import extract_stack as worker        # importable name: spawn workers cannot see -m's __main__

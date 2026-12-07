@@ -1,19 +1,17 @@
-"""Readers for ExaCA output: the GrainID field (legacy VTK), the orientation table, and the parameters of a run.
+"""Readers for ExaCA output: the GrainID field (legacy VTK), the orientation table, a run and the directory table.
 
-exaca_run gives the VTK file and the parameters of one run, in one of two ways:
-  table   a VTK file and a directory table; the parameters are the row named like the VTK file (without .vtk)
-  json    a run directory or its input json; the parameters are those of the json, the VTK file is Printing's
-The orientation table is always given by the caller.
+exaca_run gives the VTK file and the parameters of a run directory (or its input json); directory_runs gives the run
+directories named in a directory table. The orientation table is always given by the caller.
 
-Parameters (directory columns not listed keep their name):
-  name                  unit          input json                               directory column
-  G                     K/um          TemperatureData.G / 1e6                  G / 1e6 (the table is in K/m)
-  V                     m/s           TemperatureData.R / TemperatureData.G    V
-  epsilon               cells/degree  Substrate.Epsilon                        epsilon
-  seed                                RandomSeed                               random_seed
-  material              file name     MaterialFileName                         material
-  surface_site_frac     per cell      Substrate.SurfaceSiteFraction            surface_site_frac
-  surface_site_density  per um^2      Substrate.SurfaceSiteDensity             surface_site_density
+Parameters:
+  name                  unit          input json
+  G                     K/um          TemperatureData.G / 1e6
+  V                     m/s           TemperatureData.R / TemperatureData.G
+  epsilon               cells/degree  Substrate.Epsilon
+  seed                                RandomSeed
+  material              file name     MaterialFileName
+  surface_site_frac     per cell      Substrate.SurfaceSiteFraction
+  surface_site_density  per um^2      Substrate.SurfaceSiteDensity
 """
 import json, os
 import numpy as np
@@ -74,7 +72,7 @@ def _number(text):
 
 def read_directory(path):
     """Directory table -> {run name: {column: value}}. Comma, tab or space separated; header in the first line; the
-    first column names the run (the VTK file name without .vtk); values are numbers where they parse."""
+    first column names the run (its directory, next to the table); values are numbers where they parse."""
     with open(path) as f:
         lines = [(n, line.strip()) for n, line in enumerate(f, 1) if line.strip() and not line.lstrip().startswith('#')]
     if not lines:
@@ -93,14 +91,9 @@ def read_directory(path):
     return rows
 
 
-def directory_params(row):
-    """One directory row -> parameters: G from K/m to K/um, random_seed -> seed, other columns as given."""
-    p = {'seed' if col == 'random_seed' else col: v for col, v in row.items()}
-    if 'G' in p:
-        p['G'] = float(p['G']) / 1e6
-    if 'seed' in p:
-        p['seed'] = int(p['seed'])
-    return p
+def directory_runs(path):
+    """The run directories named in the first column of a directory table, next to the table."""
+    return [os.path.join(os.path.dirname(os.path.abspath(path)), name) for name in read_directory(path)]
 
 
 def input_params(cfg):
@@ -121,22 +114,11 @@ def input_params(cfg):
     return p
 
 
-def exaca_run(source, directory=None):
-    """One ExaCA run -> dict(name, vtk, params), params in the units above.
-    table   source = the VTK file, directory = table path or read_directory result
-    json    source = a run directory (its input.json) or an input json, directory = None
-    """
-    if directory is not None:
-        if not source.endswith('.vtk'):
-            raise ValueError(f'{source}: with a directory table, give VTK files only (run directories and json in a separate call)')
-        rows = read_directory(directory) if isinstance(directory, str) else directory
-        name = os.path.splitext(os.path.basename(source))[0]
-        if name not in rows:
-            raise KeyError(f'{source}: no row {name!r} in the directory table')
-        return dict(name=name, vtk=os.path.abspath(source), params=directory_params(rows[name]))
+def exaca_run(source):
+    """A run directory (its input.json) or an input json -> dict(name, vtk, params), params in the units above."""
     cfg_path = os.path.join(source, 'input.json') if os.path.isdir(source) else source
     if not cfg_path.endswith('.json'):
-        raise ValueError(f'{source}: give a run directory or its input json, or the VTK file with a directory table')
+        raise ValueError(f'{source}: give a run directory or its input json')
     with open(cfg_path) as f:
         cfg = json.load(f)
     run_dir = os.path.dirname(os.path.abspath(cfg_path))

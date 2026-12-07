@@ -218,28 +218,3 @@ def track_stack(field, wall_id=None, max_jump=None, smooth=0, verbose=False, **s
     if smooth and smooth > 1:
         smooth_tracks(traj, smooth)
     return traj
-
-
-def main():
-    import argparse
-    from .exaca_reader import read_vtk, exaca_theta
-    parser = argparse.ArgumentParser(description='Track an ExaCA GrainID stack into a Trajectory (.npz).')
-    parser.add_argument('vtk')
-    parser.add_argument('out')
-    parser.add_argument('--orientations', help='ExaCA orientation csv for theta_x, theta_z')
-    parser.add_argument('--smooth', type=int, default=0, help='window in layers for smooth_tracks')
-    parser.add_argument('--max-jump', type=float, default=None)
-    parser.add_argument('-v', '--verbose', action='store_true')
-    args = parser.parse_args()
-    field = read_vtk(args.vtk)
-    if args.orientations:
-        field.theta = exaca_theta(field.ids, args.orientations)
-    traj = track_stack(field, max_jump=args.max_jump, smooth=args.smooth, verbose=args.verbose)
-    traj.save(args.out)
-    kinds, counts = np.unique(traj.events['kind'], return_counts=True)
-    print(f'{traj.n_layers} layers, {len(traj.gids)} grains, {traj.n_slots} junction slots, '
-          f'valid {int(traj.valid.sum())}/{traj.n_layers}, events {dict(zip(kinds.tolist(), counts.tolist()))}')
-
-
-if __name__ == '__main__':
-    main()
