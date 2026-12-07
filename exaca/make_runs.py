@@ -11,14 +11,15 @@ CellSize / (steps-per-cell * V) unless --steps-per-cell 0.
 
 out/<name>/input.json   writes <name>.vtk in its own directory (name = --prefix + number: Data1, Data2, ...)
 out/directory.csv       sim_num, epsilon, V, G (K/m), surface site fraction or density, material, random_seed
-                        (read by python -m extract --directory)
-out/tasks.txt           the run directories, one per line, for a parallel job
+                        (the run list of python -m extract --directory)
+out/tasks.txt           the run directories, longest first, for a parallel job
 out/make_runs.json      the arguments, to regenerate the campaign
 """
 import argparse, copy, itertools, json, os, sys
 import numpy as np
 
 NAMES = ('G', 'V', 'epsilon')
+UNDERCOOLING = 85.0     # K at 1 m/s, ~ sqrt(V)
 
 
 def sig(x):
@@ -40,6 +41,12 @@ def conditions(a):
     return list(zip(*cols))
 
 
+def est_steps(cfg, G, V):
+    """Estimated time steps of a run (G K/um, V m/s): domain height plus undercooled zone, at V."""
+    d = cfg['Domain']
+    return (d['Nz'] * d['CellSize'] + UNDERCOOLING * V ** 0.5 / G) / (V * d['TimeStep'])
+
+
 def make_runs(a):
     base = json.load(open(a.base))
     if 'TemperatureData' not in base or 'Substrate' not in base:
@@ -50,7 +57,7 @@ def make_runs(a):
     site_col = {'SurfaceSiteFraction': 'surface_site_frac', 'SurfaceSiteDensity': 'surface_site_density'}.get(site)
     material = os.path.basename(base.get('MaterialFileName', ''))
     header = ['sim_num', 'epsilon', 'V', 'G'] + ([site_col] if site else []) + ['material', 'random_seed']
-    rows, names = [], []
+    rows, names, steps = [], [], []
     for i, (G, V, eps) in enumerate(conditions(a)):
         G, V, eps, seed, name = sig(G), sig(V), sig(eps), a.seed + i, f'{a.prefix}{i + 1}'
         cfg = copy.deepcopy(base)
@@ -66,10 +73,11 @@ def make_runs(a):
             json.dump(cfg, f, indent=1)
         rows.append([name, eps, V, G_m] + ([base['Substrate'][site]] if site else []) + [material, seed])
         names.append(name)
+        steps.append(est_steps(cfg, G, V))
     with open(os.path.join(a.out, 'directory.csv'), 'w') as f:
         f.write('\n'.join(','.join(str(c) for c in r) for r in [header] + rows) + '\n')
     with open(os.path.join(a.out, 'tasks.txt'), 'w') as f:
-        f.write('\n'.join(names) + '\n')
+        f.write('\n'.join(n for _, n in sorted(zip(steps, names), key=lambda t: -t[0])) + '\n')
     with open(os.path.join(a.out, 'make_runs.json'), 'w') as f:
         json.dump(vars(a), f, indent=1)
     return names

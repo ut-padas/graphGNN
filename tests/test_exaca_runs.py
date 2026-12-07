@@ -27,9 +27,10 @@ def expect_exit(args):
 
 def test_random_runs_and_both_reader_ways(tmp_path=None):
     out = generate(['--runs', '6', '--G', '0.5', '10', '--V', '2', '--epsilon', '0.001', '0.004', '--seed', '1001'], tmp_path)
-    names = open(os.path.join(out, 'tasks.txt')).read().split()
-    assert names == [f'Data{i}' for i in range(1, 7)]
+    tasks = open(os.path.join(out, 'tasks.txt')).read().split()
+    names = [f'Data{i}' for i in range(1, 7)]
     rows = read_directory(os.path.join(out, 'directory.csv'))
+    assert sorted(tasks) == names and [rows[n]['G'] for n in tasks] == sorted(r['G'] for r in rows.values())
     assert list(rows) == names and list(rows['Data1']) == ['epsilon', 'V', 'G', 'surface_site_density', 'material', 'random_seed']
     for i, name in enumerate(names):
         cfg = json.load(open(os.path.join(out, name, 'input.json')))
