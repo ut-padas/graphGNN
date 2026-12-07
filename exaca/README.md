@@ -15,12 +15,15 @@ cmake -S external/ExaCA -B external/ExaCA-build -DCMAKE_BUILD_TYPE=Release -DCMA
 cmake --build external/ExaCA-build && cmake --install external/ExaCA-build
 ```
 
+Horizon: the same with `module load gcc/16.2.0 kokkos/5.2.0-omp` (no Kokkos 4.5 module there).
+
 Run `external/ExaCA-install/bin/ExaCA input.json` with the same Kokkos module loaded.
 
 ExaCA records its commit in the output json only when built from a clone (`git clone external/ExaCA src`, then
 `cmake -S src ...`); a submodule build reports "Not a git repository".
 
-Keep `OMP_NUM_THREADS` fixed within a campaign: the grain field changes slightly with the thread count.
+Keep `OMP_NUM_THREADS` fixed within a campaign: the grain field changes slightly with the thread count. Runs are not
+bitwise reproducible at a fixed count either.
 
 ## Runs
 
@@ -30,26 +33,40 @@ python exaca/make_runs.py extract/examples/input.json out/ --runs 168 --G 0.5 10
 
 One value fixes a parameter, two give a log-uniform range; `--grid` takes lists and makes every combination
 (`--repeats` per combination). Writes `out/<name>/input.json` (output `<name>.vtk`), `out/directory.csv`,
-`out/tasks.txt` and `out/make_runs.json`; `python exaca/make_runs.py -h` for the options.
+`out/tasks.txt` (longest run first) and `out/make_runs.json`; `python exaca/make_runs.py -h` for the options.
 
-Runs are independent: run them in parallel on a compute node. Vista CPU node, 16 runs of 8 threads; a run whose VTK
-exists is skipped, so a resubmitted job only redoes the missing ones:
+One job simulates and extracts each run to `out/<name>/<name>.pkl`; existing VTKs and pickles are skipped. Vista CPU
+node (Horizon: the modules above, `-p gpu-dev`, account in capitals):
 
 ```
 #!/bin/bash
 #SBATCH -p gg -N 1 -n 1 -t 01:00:00 -A <account>
 module load kokkos/4.5.01-omp
-export OMP_NUM_THREADS=8 OMPI_MCA_smsc=^knem EXACA=<graphGNN>/external/ExaCA-install/bin/ExaCA
-run() { cd $1 && { [ -s $1.vtk ] || { $EXACA input.json > exaca.log 2>&1 && rm -f $1_layer0*; }; } || echo "$1 FAILED"; }
-export -f run
-cd out && xargs -P 16 -I{} bash -c 'run {}' < tasks.txt
+source $WORK/anaconda3/bin/activate GNN
+REPO=<graphGNN>
+export OMPI_MCA_smsc=^knem EXACA=$REPO/external/ExaCA-install/bin/ExaCA
+export EXTRACT_ARGS="--orientations $REPO/external/ExaCA-install/share/ExaCA/GrainOrientationVectors.csv --features G,V,epsilon"
+$REPO/exaca/run_tasks.sh out
 ```
 
-Then the samples, from the table or from the run directories:
+Several nodes: a job array (`#SBATCH --array=0-3`). Then the dataset:
 
 ```
-python -m extract --data $(sed 's|.*|out/&/&.vtk|' out/tasks.txt) dataset_exaca.pkl --directory out/directory.csv \
-       --orientations external/ExaCA-install/share/ExaCA/GrainOrientationVectors.csv --features G,V,epsilon
+python -m extract $(sed 's|.*|out/&/&.pkl|' out/tasks.txt) dataset_exaca.pkl
+```
+
+Other features: extract again from the run directories.
+
+```
 python -m extract $(sed 's|.*|out/&|' out/tasks.txt) dataset_exaca.pkl \
+       --orientations external/ExaCA-install/share/ExaCA/GrainOrientationVectors.csv --features G,V
+```
+
+`out/directory.csv` records the campaign. Selected runs: filter its rows into a table in `out/` and extract with
+`--directory`:
+
+```
+awk -F, 'NR == 1 || $4 < 2e6' out/directory.csv > out/lowG.csv          # G < 2 K/um
+python -m extract dataset_lowG.pkl --directory out/lowG.csv \
        --orientations external/ExaCA-install/share/ExaCA/GrainOrientationVectors.csv --features G,V,epsilon
 ```

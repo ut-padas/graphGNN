@@ -12,17 +12,7 @@ Python >= 3.9, numpy, scipy, vtk. Without installing: run from the repository ro
 
 ## Use
 
-Two ways; `--orientations` is the orientation table of the ExaCA install, `share/ExaCA/GrainOrientationVectors.csv`.
-
-Directory table: VTK files named after its rows.
-```sh
-python -m extract --data Data1.vtk Data2.vtk dataset_exaca.pkl --directory directory.csv --orientations GrainOrientationVectors.csv
-```
-```
-sim_num  epsilon  V      G      surface_site_frac  material     random_seed
-Data1    0.015    0.005  50000  0.005              SS316L.json  0
-```
-Comma, tab or space separated; first column = VTK file name without `.vtk`; G in K/m, V in m/s; `random_seed` -> seed.
+`--orientations` is the orientation table of the ExaCA install, `share/ExaCA/GrainOrientationVectors.csv`.
 
 Run directories, each holding its `input.json` and the VTK it wrote (or the input jsons):
 ```sh
@@ -30,6 +20,13 @@ python -m extract runs/run1 runs/run2 dataset_exaca.pkl --orientations GrainOrie
 ```
 G = `TemperatureData.G` / 1e6, R = `TemperatureData.R` / `TemperatureData.G`, seed = `RandomSeed`, epsilon =
 `Substrate.Epsilon`; the VTK = `Printing.PathToOutput/OutputFile.vtk`.
+
+Or the runs of a directory table (`exaca/make_runs.py` writes `directory.csv`); the first column names the run
+directories next to the table. Filter its rows to select runs:
+```sh
+awk -F, 'NR == 1 || $4 < 2e6' out/directory.csv > out/lowG.csv          # G < 2 K/um
+python -m extract dataset_exaca.pkl --directory out/lowG.csv --orientations GrainOrientationVectors.csv
+```
 
 Then:
 ```sh
@@ -43,15 +40,13 @@ All run parameters (names and units in the `extract.exaca_reader` docstring) are
 `--features`. Samples with different features cannot be merged.
 
 The stacks are shuffled with a fixed seed into one list; `train.py` takes the tail as the validation split. On a
-cluster, extract each run in its own job to its own pickle and merge the pickles with one call.
+cluster: `exaca/run_tasks.sh`, then merge the per-run pickles with one call.
 
 | option | default | |
 |---|---|---|
-| `--data VTK ...` | | ExaCA VTK files, as sources |
-| `--directory TABLE` | | run parameters, one row per VTK file name |
+| `--directory TABLE` | | the runs named in the table, as sources |
 | `--orientations CSV` | | required for ExaCA sources |
 | `--features NAMES` | G,V | run parameters on the junctions, between z and span: `G` (1 - G/10), `V` (V/2), `epsilon` (/0.004) |
-| `--G`, `--R`, `--seed` | from the file name | for a cuPF h5 file: K/um, m/s, integer |
 | `--span N` | per stack | layers between a state and its labels; default: the largest span with fewer than 9 switches and 4.5 eliminations per window |
 | `--smooth N` | 5 | window in layers of the line fit along z applied to junction tracks; `0` keeps the raw positions |
 | `--z-range UM` | 48 | height that z and span are scaled by |
@@ -65,14 +60,13 @@ cluster, extract each run in its own job to its own pickle and merge the pickles
 - Directional solidification, periodic in x and y.
 - The final `GrainID` field written once: `Printing.Interlayer.Fields: ["GrainID"]`, ASCII or binary VTK.
   Time snapshots (`Printing.Intralayer`) are not used.
-- The `input.json` of the run or a directory table row, and the orientation table the run used.
+- The `input.json` of the run, and the orientation table the run used.
 - [`examples/input.json`](examples/input.json): the campaign setup. 0.25 um cells, 40 x 40 x 50 um, no nucleation,
   `Substrate.Epsilon` 0.002 (cells per degree; keep `Epsilon x CellSize` fixed when changing the cell size).
 
-ExaCA version notes (pipit branch, 07f2d5d). Three fixes were applied for the campaign: `acos(|z|)` in the capture
-rule (CAinterface.hpp), substrate seed coordinates padded to local and the periodic period `nx - 2` (CAcelldata.hpp).
-`UndercoolingStart` is written as zero everywhere (`fmin` where `fmax` is meant); it is not used here. Above 82.6 M
-cells an int32 overflow aborts the run; use two or more MPI ranks.
+ExaCA version notes (`external/ExaCA`, pipit d4a7c61, includes the campaign fixes: `acos(|z|)` in the capture rule,
+periodic substrate seeds). `UndercoolingStart` is written as zero everywhere (`fmin` where `fmax` is meant); it is
+not used here. Above 82.6 M cells an int32 overflow aborts the run; use two or more MPI ranks.
 
 ## Output
 

@@ -1,9 +1,9 @@
-"""Tests for exaca/make_runs.py: the run inputs, the directory table, and that both reader ways (table and json) give
-the same runs. Run with pytest or `python tests/test_exaca_runs.py`."""
+"""Tests for exaca/make_runs.py: the run inputs, and the directory table as the record of the runs.
+Run with pytest or `python tests/test_exaca_runs.py`."""
 import sys, os, json, tempfile, importlib.util, numpy as np
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 sys.path.insert(0, ROOT)
-from extract.exaca_reader import read_directory, exaca_run
+from extract.exaca_reader import read_directory, directory_runs, exaca_run
 
 spec = importlib.util.spec_from_file_location('make_runs', os.path.join(ROOT, 'exaca', 'make_runs.py'))
 make_runs = importlib.util.module_from_spec(spec); spec.loader.exec_module(make_runs)
@@ -25,23 +25,24 @@ def expect_exit(args):
         raise AssertionError(f'no error for {args}')
 
 
-def test_random_runs_and_both_reader_ways(tmp_path=None):
+def test_random_runs_and_table(tmp_path=None):
     out = generate(['--runs', '6', '--G', '0.5', '10', '--V', '2', '--epsilon', '0.001', '0.004', '--seed', '1001'], tmp_path)
-    names = open(os.path.join(out, 'tasks.txt')).read().split()
-    assert names == [f'Data{i}' for i in range(1, 7)]
+    tasks = open(os.path.join(out, 'tasks.txt')).read().split()
+    names = [f'Data{i}' for i in range(1, 7)]
     rows = read_directory(os.path.join(out, 'directory.csv'))
+    assert sorted(tasks) == names and [rows[n]['G'] for n in tasks] == sorted(r['G'] for r in rows.values())
     assert list(rows) == names and list(rows['Data1']) == ['epsilon', 'V', 'G', 'surface_site_density', 'material', 'random_seed']
+    assert directory_runs(os.path.join(out, 'directory.csv')) == [os.path.join(os.path.abspath(out), n) for n in names]
     for i, name in enumerate(names):
         cfg = json.load(open(os.path.join(out, name, 'input.json')))
         assert cfg['RandomSeed'] == 1001 + i and cfg['Printing']['OutputFile'] == name and cfg['Printing']['PathToOutput'] == './'
         assert np.isclose(cfg['Domain']['TimeStep'], 0.25 / (144 * 2.0))
-        t = exaca_run(os.path.join(out, name, name + '.vtk'), rows)                   # table way
-        j = exaca_run(os.path.join(out, name))                                          # json way
-        assert t['name'] == j['name'] == name and t['vtk'] == j['vtk']
-        assert t['params'].keys() == j['params'].keys()
-        for k, v in t['params'].items():
-            assert (np.isclose(v, j['params'][k], rtol=1e-12) if isinstance(v, float) else v == j['params'][k]), (k, v, j['params'][k])
-        p = t['params']
+        run, r = exaca_run(os.path.join(out, name)), rows[name]
+        p = run['params']
+        assert run['name'] == name and run['vtk'] == os.path.join(os.path.abspath(out), name, name + '.vtk')
+        assert np.isclose(p['G'], r['G'] / 1e6, rtol=1e-12) and np.isclose(p['V'], r['V'], rtol=1e-12)      # table = json
+        assert (p['epsilon'], p['seed'], p['surface_site_density'], p['material']) == \
+               (r['epsilon'], r['random_seed'], r['surface_site_density'], r['material'])
         assert 0.5 <= p['G'] <= 10 and p['V'] == 2.0 and 0.001 <= p['epsilon'] <= 0.004 and p['material'] == 'Inconel625.json'
     assert len({r['epsilon'] for r in rows.values()}) == 6                              # drawn per run
     again = generate(['--runs', '6', '--G', '0.5', '10', '--V', '2', '--epsilon', '0.001', '0.004', '--seed', '1001'])
